@@ -12,7 +12,7 @@ permissions:
 jobs:
   keep-alive:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 5
 
     steps:
       - name: Query Supabase
@@ -30,17 +30,21 @@ jobs:
           PEA_MAP_TA_PHUT_SUPABASE_URL: ${{ secrets.PEA_MAP_TA_PHUT_SUPABASE_URL }}
           PEA_MAP_TA_PHUT_SUPABASE_ANON_KEY: ${{ secrets.PEA_MAP_TA_PHUT_SUPABASE_ANON_KEY }}
         run: |
+          set +e   # don't stop at the first failure; query every office
+          failed=0
+          queried=0
+
           query_project() {
             office="$1"
             url="$2"
             anon_key="$3"
 
             if [ -z "$url" ] || [ -z "$anon_key" ]; then
-              echo "::error::Missing Supabase repository secrets for $office"
-              return 1
+              echo "::warning::Skipping $office: Supabase secrets not set"
+              return 0
             fi
 
-            curl \
+            if curl \
               --fail-with-body \
               --silent \
               --show-error \
@@ -53,8 +57,13 @@ jobs:
               --header "Accept: application/json" \
               "$url/rest/v1/equipment_items?select=id&limit=1" \
               > /dev/null
-
-            echo "$office database query completed successfully"
+            then
+              echo "$office database query completed successfully"
+              queried=$((queried + 1))
+            else
+              echo "::error::$office database query failed"
+              failed=1
+            fi
           }
 
           query_project "PEA KLA" "$PEA_KLA_SUPABASE_URL" "$PEA_KLA_SUPABASE_ANON_KEY"
@@ -63,3 +72,18 @@ jobs:
           query_project "PEA ระยอง" "$PEA_RAYONG_SUPABASE_URL" "$PEA_RAYONG_SUPABASE_ANON_KEY"
           query_project "PEA บ้านค่าย" "$PEA_BAN_KHAI_SUPABASE_URL" "$PEA_BAN_KHAI_SUPABASE_ANON_KEY"
           query_project "PEA มาบตาพุด" "$PEA_MAP_TA_PHUT_SUPABASE_URL" "$PEA_MAP_TA_PHUT_SUPABASE_ANON_KEY"
+
+          if [ "$queried" -eq 0 ]; then
+            echo "::error::No Supabase project was queried - check repository secrets"
+            exit 1
+          fi
+          exit $failed
+
+  # Stops GitHub from disabling this scheduled workflow after 60 days without repo activity
+  workflow-keepalive:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - uses: gautamkrishnar/keepalive-workflow@v2
